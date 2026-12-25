@@ -238,6 +238,8 @@ void Jit64::dcbx(UGeckoInstruction inst)
   JITDISABLE(bJITLoadStoreOff);
   FALLBACK_IF(m_accurate_cpu_cache_enabled);
 
+  // See Interpreter::dcbf comment on explanation of why this exists.
+
   // Check if the next instructions match a known looping pattern:
   // - dcbx rX
   // - addi rX,rX,32
@@ -326,8 +328,8 @@ void Jit64::dcbx(UGeckoInstruction inst)
     }
   }
 
-  X64Reg addr = RSCRATCH;
-  MOV_sum(32, addr, Ra, Rb);
+  X64Reg effective_address = RSCRATCH;
+  MOV_sum(32, effective_address, Ra, Rb);
 
   if (make_loop)
   {
@@ -338,19 +340,19 @@ void Jit64::dcbx(UGeckoInstruction inst)
   }
 
   X64Reg tmp = RSCRATCH2;
-  RCX64Reg effective_address = gpr.Scratch();
-  RegCache::Realize(effective_address);
+  RCX64Reg addr = gpr.Scratch();
+  RegCache::Realize(addr);
 
   FixupBranch bat_lookup_failed;
-  MOV(32, R(effective_address), R(addr));
   const u8* loop_start = GetCodePtr();
+  MOV(32, R(addr), R(effective_address));
   if (m_ppc_state.feature_flags & FEATURE_FLAG_MSR_IR)
   {
     // Translate effective address to physical address.
     bat_lookup_failed = BATAddressLookup(addr, tmp, m_jit.m_mmu.GetIBATTable().data());
     MOV(32, R(tmp), R(effective_address));
-    AND(32, R(tmp), Imm32(0x0001ffff));
-    AND(32, R(addr), Imm32(0xfffe0000));
+    AND(32, R(tmp), Imm32(PowerPC::BAT_PAGE_SIZE - 1));
+    AND(32, R(addr), Imm32(~(PowerPC::BAT_PAGE_SIZE - 1)));
     OR(32, R(addr), R(tmp));
   }
 
@@ -366,7 +368,6 @@ void Jit64::dcbx(UGeckoInstruction inst)
   if (make_loop)
   {
     ADD(32, R(effective_address), Imm8(32));
-    MOV(32, R(addr), R(effective_address));
     SUB(32, R(loop_counter), Imm8(1));
     J_CC(CC_NZ, loop_start);
   }
@@ -379,6 +380,7 @@ void Jit64::dcbx(UGeckoInstruction inst)
   BitSet32 registersInUse = CallerSavedRegistersInUse();
   registersInUse[X64Reg(tmp)] = false;
   registersInUse[X64Reg(effective_address)] = false;
+  registersInUse[X64Reg(addr)] = false;
   if (make_loop)
     registersInUse[X64Reg(loop_counter)] = false;
   ABI_PushRegistersAndAdjustStack(registersInUse, 0);
@@ -398,25 +400,6 @@ void Jit64::dcbx(UGeckoInstruction inst)
   FixupBranch done = J(Jump::Near);
   SwitchToNearCode();
   SetJumpTarget(done);
-}
-
-void Jit64::dcbt(UGeckoInstruction inst)
-{
-  INSTRUCTION_START
-  JITDISABLE(bJITLoadStoreOff);
-
-  // Prefetch. Since we don't emulate the data cache, we don't need to do anything.
-
-  // If a dcbst follows a dcbt, it probably isn't a case of dynamic code
-  // modification, so don't bother invalidating the jit block cache.
-  // This is important because invalidating the block cache when we don't
-  // need to is terrible for performance.
-  // (Invalidating the jit block cache on dcbst is a heuristic.)
-  if (CanMergeNextInstructions(1) && js.op[1].inst.OPCD == 31 && js.op[1].inst.SUBOP10 == 54 &&
-      js.op[1].inst.RA == inst.RA && js.op[1].inst.RB == inst.RB)
-  {
-    js.skipInstructions = 1;
-  }
 }
 
 // Zero cache line.

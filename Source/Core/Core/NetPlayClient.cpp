@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -30,7 +31,6 @@
 #include "Common/MsgHandler.h"
 #include "Common/NandPaths.h"
 #include "Common/QoSSession.h"
-#include "Common/SFMLHelper.h"
 #include "Common/Timer.h"
 #include "Common/Version.h"
 
@@ -40,7 +40,6 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/NetplaySettings.h"
 #include "Core/Config/SessionSettings.h"
-#include "Core/Config/WiimoteSettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/GeckoCode.h"
 #include "Core/HW/EXI/EXI.h"
@@ -211,7 +210,6 @@ NetPlayClient::NetPlayClient(const std::string& address, const u16 port, NetPlay
 
       while (enet_host_service(m_client, &netEvent, 4) > 0)
       {
-        sf::Packet rpac;
         switch (netEvent.type)
         {
         case ENET_EVENT_TYPE_CONNECT:
@@ -243,13 +241,13 @@ bool NetPlayClient::Connect()
   INFO_LOG_FMT(NETPLAY, "Connecting to server.");
 
   // send connect message
-  sf::Packet packet;
+  NetPacket packet;
   packet << Common::GetScmRevGitStr();
   packet << Common::GetNetplayDolphinVer();
   packet << m_player_name;
   Send(packet);
   enet_host_flush(m_client);
-  sf::Packet rpac;
+  NetPacket rpac;
   // TODO: make this not hang
   ENetEvent netEvent;
   int net;
@@ -260,7 +258,7 @@ bool NetPlayClient::Connect()
   }
   if (net > 0 && netEvent.type == ENET_EVENT_TYPE_RECEIVE)
   {
-    rpac.append(netEvent.packet->data, netEvent.packet->dataLength);
+    rpac.append({netEvent.packet->data, netEvent.packet->dataLength});
     enet_packet_destroy(netEvent.packet);
   }
   else
@@ -268,7 +266,7 @@ bool NetPlayClient::Connect()
     return false;
   }
 
-  ConnectionError error;
+  ConnectionError error{};
   rpac >> error;
 
   // got error message
@@ -301,7 +299,7 @@ bool NetPlayClient::Connect()
   {
     rpac >> m_pid;
 
-    Player player;
+    Player player{};
     player.name = m_player_name;
     player.pid = m_pid;
     player.revision = Common::GetNetplayDolphinVer();
@@ -318,10 +316,10 @@ bool NetPlayClient::Connect()
   }
 }
 
-static void ReceiveSyncIdentifier(sf::Packet& spac, SyncIdentifier& sync_identifier)
+static void ReceiveSyncIdentifier(NetPacket& spac, SyncIdentifier& sync_identifier)
 {
   // We use a temporary variable here due to a potential long vs long long mismatch
-  u64 dol_elf_size;
+  u64 dol_elf_size{};
   spac >> dol_elf_size;
   sync_identifier.dol_elf_size = dol_elf_size;
 
@@ -335,9 +333,9 @@ static void ReceiveSyncIdentifier(sf::Packet& spac, SyncIdentifier& sync_identif
 }
 
 // called from ---NETPLAY--- thread
-void NetPlayClient::OnData(sf::Packet& packet)
+void NetPlayClient::OnData(NetPacket& packet)
 {
-  MessageID mid;
+  MessageID mid{};
   packet >> mid;
 
   INFO_LOG_FMT(NETPLAY, "Got server message: {:x}", static_cast<u8>(mid));
@@ -479,7 +477,7 @@ void NetPlayClient::OnData(sf::Packet& packet)
   }
 }
 
-void NetPlayClient::OnPlayerJoin(sf::Packet& packet)
+void NetPlayClient::OnPlayerJoin(NetPacket& packet)
 {
   Player player{};
   packet >> player.pid;
@@ -498,9 +496,9 @@ void NetPlayClient::OnPlayerJoin(sf::Packet& packet)
   m_dialog->Update();
 }
 
-void NetPlayClient::OnPlayerLeave(sf::Packet& packet)
+void NetPlayClient::OnPlayerLeave(NetPacket& packet)
 {
-  PlayerId pid;
+  PlayerId pid{};
   packet >> pid;
 
   {
@@ -518,11 +516,11 @@ void NetPlayClient::OnPlayerLeave(sf::Packet& packet)
   m_dialog->Update();
 }
 
-void NetPlayClient::OnChatMessage(sf::Packet& packet)
+void NetPlayClient::OnChatMessage(NetPacket& packet)
 {
-  PlayerId pid;
+  PlayerId pid{};
   packet >> pid;
-  std::string msg;
+  std::string msg{};
   packet >> msg;
 
   // don't need lock to read in this thread
@@ -534,26 +532,27 @@ void NetPlayClient::OnChatMessage(sf::Packet& packet)
   m_dialog->AppendChat(fmt::format("{}[{}]: {}", player.name, pid, msg));
 }
 
-void NetPlayClient::OnChunkedDataStart(sf::Packet& packet)
+void NetPlayClient::OnChunkedDataStart(NetPacket& packet)
 {
-  u32 cid;
+  u32 cid{};
   packet >> cid;
-  std::string title;
+  std::string title{};
   packet >> title;
-  const u64 data_size = Common::PacketReadU64(packet);
+  u64 data_size{};
+  packet >> data_size;
 
   INFO_LOG_FMT(NETPLAY, "Starting data chunk {}.", cid);
 
-  m_chunked_data_receive_queue.emplace(cid, sf::Packet{});
+  m_chunked_data_receive_queue.emplace(cid, NetPacket{});
 
   std::vector<int> players;
   players.push_back(m_local_player->pid);
   m_dialog->ShowChunkedProgressDialog(title, data_size, players);
 }
 
-void NetPlayClient::OnChunkedDataEnd(sf::Packet& packet)
+void NetPlayClient::OnChunkedDataEnd(NetPacket& packet)
 {
-  u32 cid;
+  u32 cid{};
   packet >> cid;
 
   const auto data_packet_iter = m_chunked_data_receive_queue.find(cid);
@@ -570,15 +569,15 @@ void NetPlayClient::OnChunkedDataEnd(sf::Packet& packet)
   m_chunked_data_receive_queue.erase(data_packet_iter);
   m_dialog->HideChunkedProgressDialog();
 
-  sf::Packet complete_packet;
+  NetPacket complete_packet;
   complete_packet << MessageID::ChunkedDataComplete;
   complete_packet << cid;
   Send(complete_packet, CHUNKED_DATA_CHANNEL);
 }
 
-void NetPlayClient::OnChunkedDataPayload(sf::Packet& packet)
+void NetPlayClient::OnChunkedDataPayload(NetPacket& packet)
 {
-  u32 cid;
+  u32 cid{};
   packet >> cid;
 
   const auto data_packet_iter = m_chunked_data_receive_queue.find(cid);
@@ -589,27 +588,25 @@ void NetPlayClient::OnChunkedDataPayload(sf::Packet& packet)
   }
 
   auto& data_packet = data_packet_iter->second;
-  while (!packet.endOfPacket())
+  for (u8 byte{}; packet >> byte;)
   {
-    u8 byte;
-    packet >> byte;
     data_packet << byte;
   }
 
-  INFO_LOG_FMT(NETPLAY, "Received {} bytes of data chunk {}.", data_packet.getDataSize(), cid);
+  INFO_LOG_FMT(NETPLAY, "Received {} bytes of data chunk {}.", data_packet.size(), cid);
 
-  m_dialog->SetChunkedProgress(m_local_player->pid, data_packet.getDataSize());
+  m_dialog->SetChunkedProgress(m_local_player->pid, data_packet.size());
 
-  sf::Packet progress_packet;
+  NetPacket progress_packet;
   progress_packet << MessageID::ChunkedDataProgress;
   progress_packet << cid;
-  progress_packet << u64{data_packet.getDataSize()};
+  progress_packet << u64{data_packet.size()};
   Send(progress_packet, CHUNKED_DATA_CHANNEL);
 }
 
-void NetPlayClient::OnChunkedDataAbort(sf::Packet& packet)
+void NetPlayClient::OnChunkedDataAbort(NetPacket& packet)
 {
-  u32 cid;
+  u32 cid{};
   packet >> cid;
 
   const auto iter = m_chunked_data_receive_queue.find(cid);
@@ -625,29 +622,27 @@ void NetPlayClient::OnChunkedDataAbort(sf::Packet& packet)
   m_dialog->HideChunkedProgressDialog();
 }
 
-void NetPlayClient::OnPadMapping(sf::Packet& packet)
+void NetPlayClient::OnPadMapping(NetPacket& packet)
 {
-  for (PlayerId& mapping : m_pad_map)
-    packet >> mapping;
-
-  UpdateDevices();
-
-  m_dialog->Update();
-}
-
-void NetPlayClient::OnWiimoteMapping(sf::Packet& packet)
-{
-  for (PlayerId& mapping : m_wiimote_map)
+  for (PlayerId& mapping : m_net_settings.pad_map)
     packet >> mapping;
 
   m_dialog->Update();
 }
 
-void NetPlayClient::OnGBAConfig(sf::Packet& packet)
+void NetPlayClient::OnWiimoteMapping(NetPacket& packet)
 {
-  for (size_t i = 0; i < m_gba_config.size(); ++i)
+  for (PlayerId& mapping : m_net_settings.wiimote_map)
+    packet >> mapping;
+
+  m_dialog->Update();
+}
+
+void NetPlayClient::OnGBAConfig(NetPacket& packet)
+{
+  for (size_t i = 0; i < m_net_settings.gba_config.size(); ++i)
   {
-    auto& config = m_gba_config[i];
+    auto& config = m_net_settings.gba_config[i];
     const auto old_config = config;
 
     packet >> config.enabled >> config.has_rom >> config.title;
@@ -666,21 +661,18 @@ void NetPlayClient::OnGBAConfig(sf::Packet& packet)
   }
 
   SendGameStatus();
-  UpdateDevices();
 
   m_dialog->Update();
 }
 
-void NetPlayClient::OnPadData(sf::Packet& packet)
+void NetPlayClient::OnPadData(NetPacket& packet)
 {
-  while (!packet.endOfPacket())
+  for (PadIndex map{}; packet >> map;)
   {
-    PadIndex map;
-    packet >> map;
-
-    GCPadStatus pad;
+    GCPadStatus pad{};
     packet >> pad.button;
-    if (static_cast<size_t>(map) < m_gba_config.size() && !m_gba_config.at(map).enabled)
+    if (static_cast<size_t>(map) < m_net_settings.gba_config.size() &&
+        !m_net_settings.gba_config.at(map).enabled)
     {
       packet >> pad.analogA >> pad.analogB >> pad.stickX >> pad.stickY >> pad.substickX >>
           pad.substickY >> pad.triggerLeft >> pad.triggerRight >> pad.isConnected;
@@ -694,16 +686,14 @@ void NetPlayClient::OnPadData(sf::Packet& packet)
   }
 }
 
-void NetPlayClient::OnPadHostData(sf::Packet& packet)
+void NetPlayClient::OnPadHostData(NetPacket& packet)
 {
-  while (!packet.endOfPacket())
+  for (PadIndex map{}; packet >> map;)
   {
-    PadIndex map;
-    packet >> map;
-
-    GCPadStatus pad;
+    GCPadStatus pad{};
     packet >> pad.button;
-    if (static_cast<size_t>(map) < m_gba_config.size() && !m_gba_config.at(map).enabled)
+    if (static_cast<size_t>(map) < m_net_settings.gba_config.size() &&
+        !m_net_settings.gba_config.at(map).enabled)
     {
       packet >> pad.analogA >> pad.analogB >> pad.stickX >> pad.stickY >> pad.substickX >>
           pad.substickY >> pad.triggerLeft >> pad.triggerRight >> pad.isConnected;
@@ -723,14 +713,11 @@ void NetPlayClient::OnPadHostData(sf::Packet& packet)
   }
 }
 
-void NetPlayClient::OnWiimoteData(sf::Packet& packet)
+void NetPlayClient::OnWiimoteData(NetPacket& packet)
 {
-  while (!packet.endOfPacket())
+  for (PadIndex map{}; packet >> map;)
   {
-    PadIndex map;
-    packet >> map;
-
-    WiimoteEmu::SerializedWiimoteState pad;
+    WiimoteEmu::SerializedWiimoteState pad{};
     packet >> pad.length;
     ASSERT(pad.length <= pad.data.size());
     if (pad.length <= pad.data.size())
@@ -751,24 +738,29 @@ void NetPlayClient::OnWiimoteData(sf::Packet& packet)
   }
 }
 
-void NetPlayClient::OnPadBuffer(sf::Packet& packet)
+void NetPlayClient::OnPadBuffer(NetPacket& packet)
 {
   u32 size = 0;
   packet >> size;
 
-  m_target_buffer_size = size;
-  m_dialog->OnPadBufferChanged(size);
+  if (size > MAX_TARGET_PAD_BUFFER_SIZE)
+  {
+    WARN_LOG_FMT(NETPLAY, "Ignoring invalid pad buffer size {}.", size);
+    return;
+  }
+
+  AdjustPadBufferSize(size);
 }
 
-void NetPlayClient::OnHostInputAuthority(sf::Packet& packet)
+void NetPlayClient::OnHostInputAuthority(NetPacket& packet)
 {
   packet >> m_host_input_authority;
   m_dialog->OnHostInputAuthorityChanged(m_host_input_authority);
 }
 
-void NetPlayClient::OnGolfSwitch(sf::Packet& packet)
+void NetPlayClient::OnGolfSwitch(NetPacket& packet)
 {
-  PlayerId pid;
+  PlayerId pid{};
   packet >> pid;
 
   const PlayerId previous_golfer = m_current_golfer;
@@ -777,13 +769,13 @@ void NetPlayClient::OnGolfSwitch(sf::Packet& packet)
 
   if (m_local_player->pid == previous_golfer)
   {
-    sf::Packet spac;
+    NetPacket spac;
     spac << MessageID::GolfRelease;
     Send(spac);
   }
   else if (m_local_player->pid == pid)
   {
-    sf::Packet spac;
+    NetPacket spac;
     spac << MessageID::GolfAcquire;
     Send(spac);
 
@@ -795,15 +787,15 @@ void NetPlayClient::OnGolfSwitch(sf::Packet& packet)
   }
 }
 
-void NetPlayClient::OnGolfPrepare(sf::Packet& packet)
+void NetPlayClient::OnGolfPrepare(NetPacket& packet)
 {
   m_wait_on_input_received = true;
   m_wait_on_input = true;
 }
 
-void NetPlayClient::OnChangeGame(sf::Packet& packet)
+void NetPlayClient::OnChangeGame(NetPacket& packet)
 {
-  std::string netplay_name;
+  std::string netplay_name{};
   {
     std::lock_guard lkg(m_crit.game);
     ReceiveSyncIdentifier(packet, m_selected_game);
@@ -817,16 +809,16 @@ void NetPlayClient::OnChangeGame(sf::Packet& packet)
 
   SendGameStatus();
 
-  sf::Packet client_capabilities_packet;
+  NetPacket client_capabilities_packet;
   client_capabilities_packet << MessageID::ClientCapabilities;
   client_capabilities_packet << ExpansionInterface::CEXIIPL::HasIPLDump();
   client_capabilities_packet << Config::Get(Config::SESSION_USE_FMA);
   Send(client_capabilities_packet);
 }
 
-void NetPlayClient::OnGameStatus(sf::Packet& packet)
+void NetPlayClient::OnGameStatus(NetPacket& packet)
 {
-  PlayerId pid;
+  PlayerId pid{};
   packet >> pid;
 
   {
@@ -837,7 +829,7 @@ void NetPlayClient::OnGameStatus(sf::Packet& packet)
   m_dialog->Update();
 }
 
-void NetPlayClient::OnStartGame(sf::Packet& packet)
+void NetPlayClient::OnStartGame(NetPacket& packet)
 {
   {
     std::lock_guard lkg(m_crit.game);
@@ -924,7 +916,7 @@ void NetPlayClient::OnStartGame(sf::Packet& packet)
     }
     packet >> m_net_settings.strict_settings_sync;
 
-    m_initial_rtc = Common::PacketReadU64(packet);
+    packet >> m_initial_rtc;
 
     packet >> m_net_settings.save_data_region;
     packet >> m_net_settings.sync_codes;
@@ -942,7 +934,7 @@ void NetPlayClient::OnStartGame(sf::Packet& packet)
   m_dialog->OnMsgStartGame();
 }
 
-void NetPlayClient::OnStopGame(sf::Packet& packet)
+void NetPlayClient::OnStopGame(NetPacket& packet)
 {
   INFO_LOG_FMT(NETPLAY, "Game stopped");
 
@@ -956,21 +948,21 @@ void NetPlayClient::OnPowerButton()
   m_dialog->OnMsgPowerButton();
 }
 
-void NetPlayClient::OnPing(sf::Packet& packet)
+void NetPlayClient::OnPing(NetPacket& packet)
 {
   u32 ping_key = 0;
   packet >> ping_key;
 
-  sf::Packet response_packet;
+  NetPacket response_packet;
   response_packet << MessageID::Pong;
   response_packet << ping_key;
 
   Send(response_packet);
 }
 
-void NetPlayClient::OnPlayerPingData(sf::Packet& packet)
+void NetPlayClient::OnPlayerPingData(NetPacket& packet)
 {
-  PlayerId pid;
+  PlayerId pid{};
   packet >> pid;
 
   {
@@ -983,10 +975,10 @@ void NetPlayClient::OnPlayerPingData(sf::Packet& packet)
   m_dialog->Update();
 }
 
-void NetPlayClient::OnDesyncDetected(sf::Packet& packet)
+void NetPlayClient::OnDesyncDetected(NetPacket& packet)
 {
-  int pid_to_blame;
-  u32 frame;
+  int pid_to_blame{};
+  u32 frame{};
   packet >> pid_to_blame;
   packet >> frame;
 
@@ -1003,9 +995,9 @@ void NetPlayClient::OnDesyncDetected(sf::Packet& packet)
   m_dialog->OnDesync(frame, player);
 }
 
-void NetPlayClient::OnSyncSaveData(sf::Packet& packet)
+void NetPlayClient::OnSyncSaveData(NetPacket& packet)
 {
-  SyncSaveDataID sub_id;
+  SyncSaveDataID sub_id{};
   packet >> sub_id;
 
   if (m_local_player->IsHost())
@@ -1041,7 +1033,7 @@ void NetPlayClient::OnSyncSaveData(sf::Packet& packet)
   }
 }
 
-void NetPlayClient::OnSyncSaveDataNotify(sf::Packet& packet)
+void NetPlayClient::OnSyncSaveDataNotify(NetPacket& packet)
 {
   packet >> m_sync_save_data_count;
   m_sync_save_data_success_count = 0;
@@ -1054,11 +1046,11 @@ void NetPlayClient::OnSyncSaveDataNotify(sf::Packet& packet)
     m_dialog->AppendChat(Common::GetStringT("Synchronizing save data..."));
 }
 
-void NetPlayClient::OnSyncSaveDataRaw(sf::Packet& packet)
+void NetPlayClient::OnSyncSaveDataRaw(NetPacket& packet)
 {
-  bool is_slot_a;
-  std::string region;
-  int size_override;
+  bool is_slot_a{};
+  std::string region{};
+  int size_override{};
   packet >> is_slot_a >> region >> size_override;
 
   INFO_LOG_FMT(NETPLAY, "Received raw memcard data for slot {}: region {}, size override {}.",
@@ -1092,10 +1084,10 @@ void NetPlayClient::OnSyncSaveDataRaw(sf::Packet& packet)
   SyncSaveDataResponse(success);
 }
 
-void NetPlayClient::OnSyncSaveDataGCI(sf::Packet& packet)
+void NetPlayClient::OnSyncSaveDataGCI(NetPacket& packet)
 {
-  bool is_slot_a;
-  u8 file_count;
+  bool is_slot_a{};
+  u8 file_count{};
   packet >> is_slot_a >> file_count;
 
   const std::string path = File::GetUserPath(D_GCUSER_IDX) + GC_MEMCARD_NETPLAY DIR_SEP +
@@ -1114,7 +1106,7 @@ void NetPlayClient::OnSyncSaveDataGCI(sf::Packet& packet)
 
   for (u8 i = 0; i < file_count; i++)
   {
-    std::string file_name;
+    std::string file_name{};
     packet >> file_name;
 
     INFO_LOG_FMT(NETPLAY, "Received GCI: {}", file_name);
@@ -1131,7 +1123,7 @@ void NetPlayClient::OnSyncSaveDataGCI(sf::Packet& packet)
   SyncSaveDataResponse(true);
 }
 
-void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
+void NetPlayClient::OnSyncSaveDataWii(NetPacket& packet)
 {
   const std::string path = File::GetUserPath(D_USER_IDX) + "Wii" GC_MEMCARD_NETPLAY DIR_SEP;
   std::string redirect_path = File::GetUserPath(D_USER_IDX) + "Redirect" GC_MEMCARD_NETPLAY DIR_SEP;
@@ -1159,8 +1151,15 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
   };
 
   // Read the Mii data
-  bool mii_data;
+  bool mii_data{};
   packet >> mii_data;
+  if (!packet)
+  {
+    WARN_LOG_FMT(NETPLAY, "Received truncated Wii save data.");
+    SyncSaveDataResponse(false);
+    return;
+  }
+
   if (mii_data)
   {
     INFO_LOG_FMT(NETPLAY, "Received Mii data.");
@@ -1181,19 +1180,33 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
   }
 
   // Read the saves
-  u32 save_count;
+  u32 save_count{};
   packet >> save_count;
+  if (!packet || save_count > IOS::HLE::FS::TOTAL_INODES)
+  {
+    WARN_LOG_FMT(NETPLAY, "Received invalid Wii save count.");
+    SyncSaveDataResponse(false);
+    return;
+  }
+
   INFO_LOG_FMT(NETPLAY, "Received data for {} Wii saves.", save_count);
   for (u32 n = 0; n < save_count; n++)
   {
-    u64 title_id = Common::PacketReadU64(packet);
+    u64 title_id{};
+    bool exists{};
+    packet >> title_id >> exists;
+    if (!packet)
+    {
+      WARN_LOG_FMT(NETPLAY, "Received truncated Wii save data.");
+      SyncSaveDataResponse(false);
+      return;
+    }
+
     titles.push_back(title_id);
     temp_fs->CreateFullPath(IOS::PID_KERNEL, IOS::PID_KERNEL,
                             Common::GetTitleDataPath(title_id) + '/', 0, fs_modes);
     auto save = WiiSave::MakeNandStorage(temp_fs.get(), title_id);
 
-    bool exists;
-    packet >> exists;
     if (!exists)
     {
       INFO_LOG_FMT(NETPLAY, "No data for Wii save of title {:016x}.", title_id);
@@ -1203,19 +1216,25 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
     INFO_LOG_FMT(NETPLAY, "Received Wii save of title {:016x}.", title_id);
 
     // Header
-    WiiSave::Header header;
+    WiiSave::Header header{};
     packet >> header.tid;
     packet >> header.banner_size;
+    if (!packet || header.banner_size > sizeof(header.banner))
+    {
+      WARN_LOG_FMT(NETPLAY, "Received invalid Wii save banner size.");
+      SyncSaveDataResponse(false);
+      return;
+    }
     packet >> header.permissions;
     packet >> header.unk1;
     for (u8& byte : header.md5)
       packet >> byte;
     packet >> header.unk2;
-    for (size_t i = 0; i < std::min<size_t>(header.banner_size, sizeof(header.banner)); i++)
+    for (size_t i = 0; i < header.banner_size; i++)
       packet >> header.banner[i];
 
     // BkHeader
-    WiiSave::BkHeader bk_header;
+    WiiSave::BkHeader bk_header{};
     packet >> bk_header.size;
     packet >> bk_header.magic;
     packet >> bk_header.ngid;
@@ -1230,14 +1249,35 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
     for (u8& byte : bk_header.mac_address)
       packet >> byte;
 
+    if (!packet || bk_header.size != WiiSave::BK_LISTED_SZ ||
+        bk_header.magic != WiiSave::BK_HDR_MAGIC ||
+        bk_header.number_of_files > IOS::HLE::FS::TOTAL_INODES ||
+        bk_header.number_of_files > bk_header.size_of_files / sizeof(WiiSave::FileHDR) ||
+        bk_header.size_of_files > std::numeric_limits<u32>::max() - WiiSave::FULL_CERT_SZ ||
+        bk_header.size_of_files + WiiSave::FULL_CERT_SZ != bk_header.total_size)
+    {
+      WARN_LOG_FMT(NETPLAY, "Received invalid Wii save metadata.");
+      SyncSaveDataResponse(false);
+      return;
+    }
+
     // Files
     std::vector<WiiSave::Storage::SaveFile> files;
+    files.reserve(bk_header.number_of_files);
     for (u32 i = 0; i < bk_header.number_of_files; i++)
     {
-      WiiSave::Storage::SaveFile file;
+      WiiSave::Storage::SaveFile file{};
       packet >> file.mode >> file.attributes;
       packet >> file.type;
       packet >> file.path;
+
+      if (!packet || (file.type != WiiSave::Storage::SaveFile::Type::File &&
+                      file.type != WiiSave::Storage::SaveFile::Type::Directory))
+      {
+        WARN_LOG_FMT(NETPLAY, "Received invalid Wii save file entry.");
+        SyncSaveDataResponse(false);
+        return;
+      }
 
       INFO_LOG_FMT(NETPLAY, "Received Wii save data of type {} at {}", static_cast<u8>(file.type),
                    file.path);
@@ -1265,8 +1305,14 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
     }
   }
 
-  bool has_redirected_save;
+  bool has_redirected_save{};
   packet >> has_redirected_save;
+  if (!packet)
+  {
+    WARN_LOG_FMT(NETPLAY, "Received truncated Wii save data.");
+    SyncSaveDataResponse(false);
+    return;
+  }
   if (has_redirected_save)
   {
     INFO_LOG_FMT(NETPLAY, "Received redirected save.");
@@ -1282,9 +1328,9 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
   SyncSaveDataResponse(true);
 }
 
-void NetPlayClient::OnSyncSaveDataGBA(sf::Packet& packet)
+void NetPlayClient::OnSyncSaveDataGBA(NetPacket& packet)
 {
-  u8 slot;
+  u8 slot{};
   packet >> slot;
 
   INFO_LOG_FMT(NETPLAY, "Received GBA save for slot {}.", slot);
@@ -1303,10 +1349,10 @@ void NetPlayClient::OnSyncSaveDataGBA(sf::Packet& packet)
   SyncSaveDataResponse(success);
 }
 
-void NetPlayClient::OnSyncCodes(sf::Packet& packet)
+void NetPlayClient::OnSyncCodes(NetPacket& packet)
 {
   // Receive Data Packet
-  SyncCodeID sub_id;
+  SyncCodeID sub_id{};
   packet >> sub_id;
 
   INFO_LOG_FMT(NETPLAY, "Processing OnSyncCodes sub id: {}", static_cast<u8>(sub_id));
@@ -1347,7 +1393,7 @@ void NetPlayClient::OnSyncCodesNotify()
   m_sync_ar_codes_complete = false;
 }
 
-void NetPlayClient::OnSyncCodesNotifyGecko(sf::Packet& packet)
+void NetPlayClient::OnSyncCodesNotifyGecko(NetPacket& packet)
 {
   // Return if this is the host
   if (m_local_player->IsHost())
@@ -1372,7 +1418,7 @@ void NetPlayClient::OnSyncCodesNotifyGecko(sf::Packet& packet)
   }
 }
 
-void NetPlayClient::OnSyncCodesDataGecko(sf::Packet& packet)
+void NetPlayClient::OnSyncCodesDataGecko(NetPacket& packet)
 {
   // Return if this is the host
   if (m_local_player->IsHost())
@@ -1388,7 +1434,7 @@ void NetPlayClient::OnSyncCodesDataGecko(sf::Packet& packet)
   // Receive code contents from packet
   for (u32 i = 0; i < m_sync_gecko_codes_count; i++)
   {
-    Gecko::GeckoCode::Code new_code;
+    Gecko::GeckoCode::Code new_code{};
     packet >> new_code.address;
     packet >> new_code.data;
 
@@ -1414,7 +1460,7 @@ void NetPlayClient::OnSyncCodesDataGecko(sf::Packet& packet)
   Gecko::UpdateSyncedCodes(synced_codes);
 }
 
-void NetPlayClient::OnSyncCodesNotifyAR(sf::Packet& packet)
+void NetPlayClient::OnSyncCodesNotifyAR(NetPacket& packet)
 {
   // Return if this is the host
   if (m_local_player->IsHost())
@@ -1439,7 +1485,7 @@ void NetPlayClient::OnSyncCodesNotifyAR(sf::Packet& packet)
   }
 }
 
-void NetPlayClient::OnSyncCodesDataAR(sf::Packet& packet)
+void NetPlayClient::OnSyncCodesDataAR(NetPacket& packet)
 {
   // Return if this is the host
   if (m_local_player->IsHost())
@@ -1455,7 +1501,7 @@ void NetPlayClient::OnSyncCodesDataAR(sf::Packet& packet)
   // Receive code contents from packet
   for (u32 i = 0; i < m_sync_ar_codes_count; i++)
   {
-    ActionReplay::AREntry new_code;
+    ActionReplay::AREntry new_code{};
     packet >> new_code.cmd_addr;
     packet >> new_code.value;
 
@@ -1480,7 +1526,7 @@ void NetPlayClient::OnSyncCodesDataAR(sf::Packet& packet)
   ActionReplay::UpdateSyncedCodes(synced_codes);
 }
 
-void NetPlayClient::OnComputeGameDigest(sf::Packet& packet)
+void NetPlayClient::OnComputeGameDigest(NetPacket& packet)
 {
   SyncIdentifier sync_identifier;
   ReceiveSyncIdentifier(packet, sync_identifier);
@@ -1488,30 +1534,30 @@ void NetPlayClient::OnComputeGameDigest(sf::Packet& packet)
   ComputeGameDigest(sync_identifier);
 }
 
-void NetPlayClient::OnGameDigestProgress(sf::Packet& packet)
+void NetPlayClient::OnGameDigestProgress(NetPacket& packet)
 {
-  PlayerId pid;
-  int progress;
+  PlayerId pid{};
+  int progress{};
   packet >> pid;
   packet >> progress;
 
   m_dialog->SetGameDigestProgress(pid, progress);
 }
 
-void NetPlayClient::OnGameDigestResult(sf::Packet& packet)
+void NetPlayClient::OnGameDigestResult(NetPacket& packet)
 {
-  PlayerId pid;
-  std::string result;
+  PlayerId pid{};
+  std::string result{};
   packet >> pid;
   packet >> result;
 
   m_dialog->SetGameDigestResult(pid, result);
 }
 
-void NetPlayClient::OnGameDigestError(sf::Packet& packet)
+void NetPlayClient::OnGameDigestError(NetPacket& packet)
 {
-  PlayerId pid;
-  std::string error;
+  PlayerId pid{};
+  std::string error{};
   packet >> pid;
   packet >> error;
 
@@ -1524,7 +1570,7 @@ void NetPlayClient::OnGameDigestAbort()
   m_dialog->AbortGameDigest();
 }
 
-void NetPlayClient::Send(const sf::Packet& packet, const u8 channel_id)
+void NetPlayClient::Send(const NetPacket& packet, const u8 channel_id)
 {
   Common::ENet::SendPacket(m_server, packet, channel_id);
 }
@@ -1573,7 +1619,7 @@ void NetPlayClient::Disconnect()
   m_server = nullptr;
 }
 
-void NetPlayClient::SendAsync(sf::Packet&& packet, const u8 channel_id)
+void NetPlayClient::SendAsync(NetPacket&& packet, const u8 channel_id)
 {
   {
     std::lock_guard lkq(m_crit.async_queue_write);
@@ -1622,7 +1668,7 @@ void NetPlayClient::ThreadFunc()
     }
     if (net > 0)
     {
-      sf::Packet rpac;
+      NetPacket rpac;
       switch (netEvent.type)
       {
       case ENET_EVENT_TYPE_CONNECT:
@@ -1631,7 +1677,7 @@ void NetPlayClient::ThreadFunc()
       case ENET_EVENT_TYPE_RECEIVE:
         INFO_LOG_FMT(NETPLAY, "enet_host_service: receive event");
 
-        rpac.append(netEvent.packet->data, netEvent.packet->dataLength);
+        rpac.append({netEvent.packet->data, netEvent.packet->dataLength});
         OnData(rpac);
 
         enet_packet_destroy(netEvent.packet);
@@ -1650,7 +1696,8 @@ void NetPlayClient::ThreadFunc()
         if (static_cast<int>(netEvent.type) == Common::ENet::SKIPPABLE_EVENT)
           INFO_LOG_FMT(NETPLAY, "enet_host_service: skippable packet event");
         else
-          ERROR_LOG_FMT(NETPLAY, "enet_host_service: unknown event type: {}", int(netEvent.type));
+          ERROR_LOG_FMT(NETPLAY, "enet_host_service: unknown event type: {}",
+                        static_cast<int>(netEvent.type));
         break;
       }
     }
@@ -1690,7 +1737,7 @@ const NetSettings& NetPlayClient::GetNetSettings() const
 // called from ---GUI--- thread
 void NetPlayClient::SendChatMessage(const std::string& msg)
 {
-  sf::Packet packet;
+  NetPacket packet;
   packet << MessageID::ChatMessage;
   packet << msg;
 
@@ -1699,11 +1746,11 @@ void NetPlayClient::SendChatMessage(const std::string& msg)
 
 // called from ---CPU--- thread
 void NetPlayClient::AddPadStateToPacket(const int in_game_pad, const GCPadStatus& pad,
-                                        sf::Packet& packet)
+                                        NetPacket& packet)
 {
   packet << static_cast<PadIndex>(in_game_pad);
   packet << pad.button;
-  if (!m_gba_config[in_game_pad].enabled)
+  if (!m_net_settings.gba_config[in_game_pad].enabled)
   {
     packet << pad.analogA << pad.analogB << pad.stickX << pad.stickY << pad.substickX
            << pad.substickY << pad.triggerLeft << pad.triggerRight << pad.isConnected;
@@ -1713,7 +1760,7 @@ void NetPlayClient::AddPadStateToPacket(const int in_game_pad, const GCPadStatus
 // called from ---CPU--- thread
 void NetPlayClient::AddWiimoteStateToPacket(int in_game_pad,
                                             const WiimoteEmu::SerializedWiimoteState& state,
-                                            sf::Packet& packet)
+                                            NetPacket& packet)
 {
   packet << static_cast<PadIndex>(in_game_pad);
   packet << state.length;
@@ -1724,7 +1771,7 @@ void NetPlayClient::AddWiimoteStateToPacket(int in_game_pad,
 // called from ---GUI--- thread
 void NetPlayClient::SendStartGamePacket()
 {
-  sf::Packet packet;
+  NetPacket packet;
   packet << MessageID::StartGame;
   packet << m_current_game;
 
@@ -1734,7 +1781,7 @@ void NetPlayClient::SendStartGamePacket()
 // called from ---GUI--- thread
 void NetPlayClient::SendStopGamePacket()
 {
-  sf::Packet packet;
+  NetPacket packet;
   packet << MessageID::StopGame;
 
   SendAsync(std::move(packet));
@@ -1773,21 +1820,15 @@ bool NetPlayClient::StartGame(const std::string& path)
     Movie::WiimoteEnabledArray wiimotes{};
     for (unsigned int i = 0; i < 4; ++i)
     {
-      if (m_pad_map[i] > 0 && m_gba_config[i].enabled)
+      if (m_net_settings.pad_map[i] > 0 && m_net_settings.gba_config[i].enabled)
         controllers[i] = Movie::ControllerType::GBA;
-      else if (m_pad_map[i] > 0)
+      else if (m_net_settings.pad_map[i] > 0)
         controllers[i] = Movie::ControllerType::GC;
       else
         controllers[i] = Movie::ControllerType::None;
-      wiimotes[i] = m_wiimote_map[i] > 0;
+      wiimotes[i] = m_net_settings.wiimote_map[i] > 0;
     }
     movie.BeginRecordingInput(controllers, wiimotes);
-  }
-
-  for (unsigned int i = 0; i < 4; ++i)
-  {
-    Config::SetCurrent(Config::GetInfoForWiimoteSource(i),
-                       m_wiimote_map[i] > 0 ? WiimoteSource::Emulated : WiimoteSource::None);
   }
 
   // boot game
@@ -1811,11 +1852,11 @@ bool NetPlayClient::StartGame(const std::string& path)
                                       if (File::Exists(redirect_path))
                                         File::DeleteDirRecursively(redirect_path);
                                     });
+
+  m_net_settings.local_player_id = m_local_player->pid;
   boot_session_data->SetNetplaySettings(std::make_unique<NetPlay::NetSettings>(m_net_settings));
 
   m_dialog->BootGame(path, std::move(boot_session_data));
-
-  UpdateDevices();
 
   return true;
 }
@@ -1829,7 +1870,7 @@ void NetPlayClient::SyncSaveDataResponse(const bool success)
   {
     if (++m_sync_save_data_success_count >= m_sync_save_data_count)
     {
-      sf::Packet response_packet;
+      NetPacket response_packet;
       response_packet << MessageID::SyncSaveData;
       response_packet << SyncSaveDataID::Success;
 
@@ -1838,7 +1879,7 @@ void NetPlayClient::SyncSaveDataResponse(const bool success)
   }
   else
   {
-    sf::Packet response_packet;
+    NetPacket response_packet;
     response_packet << MessageID::SyncSaveData;
     response_packet << SyncSaveDataID::Failure;
 
@@ -1853,7 +1894,7 @@ void NetPlayClient::SyncCodeResponse(const bool success)
   {
     m_dialog->AppendChat(Common::GetStringT("Error processing codes."));
 
-    sf::Packet response_packet;
+    NetPacket response_packet;
     response_packet << MessageID::SyncCodes;
     response_packet << SyncCodeID::Failure;
 
@@ -1866,7 +1907,7 @@ void NetPlayClient::SyncCodeResponse(const bool success)
   {
     m_dialog->AppendChat(Common::GetStringT("Codes received!"));
 
-    sf::Packet response_packet;
+    NetPacket response_packet;
     response_packet << MessageID::SyncCodes;
     response_packet << SyncCodeID::Success;
 
@@ -1878,52 +1919,6 @@ void NetPlayClient::SyncCodeResponse(const bool success)
 bool NetPlayClient::ChangeGame(const std::string&)
 {
   return true;
-}
-
-// called from ---NETPLAY--- thread
-void NetPlayClient::UpdateDevices()
-{
-  u8 local_pad = 0;
-  u8 pad = 0;
-
-  auto& si = Core::System::GetInstance().GetSerialInterface();
-  for (auto player_id : m_pad_map)
-  {
-    const SerialInterface::SIDevices si_device = Config::Get(Config::GetInfoForSIDevice(local_pad));
-
-    if (m_gba_config[pad].enabled && player_id > 0)
-    {
-      si.ChangeDevice(SerialInterface::SIDEVICE_GC_GBA_EMULATED, pad);
-    }
-    else if (player_id == m_local_player->pid)
-    {
-      // Use local controller types for local controllers if they are compatible
-      if (SerialInterface::SIDevice_IsGCController(si_device))
-      {
-        si.ChangeDevice(si_device, pad);
-
-        if (si_device == SerialInterface::SIDEVICE_WIIU_ADAPTER)
-        {
-          GCAdapter::ResetDeviceType(local_pad);
-        }
-      }
-      else
-      {
-        si.ChangeDevice(SerialInterface::SIDEVICE_GC_CONTROLLER, pad);
-      }
-      local_pad++;
-    }
-    else if (player_id > 0)
-    {
-      if (si_device != SerialInterface::SIDEVICE_AM_BASEBOARD)
-        si.ChangeDevice(SerialInterface::SIDEVICE_GC_CONTROLLER, pad);
-    }
-    else
-    {
-      si.ChangeDevice(SerialInterface::SIDEVICE_NONE, pad);
-    }
-    pad++;
-  }
 }
 
 // called from ---NETPLAY--- thread
@@ -2033,7 +2028,7 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
     if (m_wait_on_input_received)
     {
       // Tell the server we've acknowledged the message
-      sf::Packet spac;
+      NetPacket spac;
       spac << MessageID::GolfPrepare;
       Send(spac);
 
@@ -2045,7 +2040,7 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
 
   if (IsFirstInGamePad(pad_nb) && batching)
   {
-    sf::Packet packet;
+    NetPacket packet;
     packet << MessageID::PadData;
 
     bool send_packet = false;
@@ -2067,7 +2062,7 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
     const int local_pad = InGamePadToLocalPad(pad_nb);
     if (local_pad < 4)
     {
-      sf::Packet packet;
+      NetPacket packet;
       packet << MessageID::PadData;
       if (PollLocalPad(local_pad, packet))
         SendAsync(std::move(packet));
@@ -2149,7 +2144,7 @@ bool NetPlayClient::WiimoteUpdate(const std::span<WiimoteDataBatchEntry>& entrie
                   fmt::join(std::span(entry.state->data.data(), entry.state->length), ", "));
     if (local_wiimote < 4)
     {
-      sf::Packet packet;
+      NetPacket packet;
       packet << MessageID::WiimoteData;
       if (AddLocalWiimoteToBuffer(local_wiimote, *entry.state, packet))
         SendAsync(std::move(packet));
@@ -2176,13 +2171,13 @@ bool NetPlayClient::WiimoteUpdate(const std::span<WiimoteDataBatchEntry>& entrie
   return true;
 }
 
-bool NetPlayClient::PollLocalPad(const int local_pad, sf::Packet& packet)
+bool NetPlayClient::PollLocalPad(const int local_pad, NetPacket& packet)
 {
   const int ingame_pad = LocalPadToInGamePad(local_pad);
   bool data_added = false;
-  GCPadStatus pad_status;
+  GCPadStatus pad_status{};
 
-  if (m_gba_config[ingame_pad].enabled)
+  if (m_net_settings.gba_config[ingame_pad].enabled)
   {
     pad_status = Pad::GetGBAStatus(local_pad);
   }
@@ -2231,7 +2226,7 @@ bool NetPlayClient::PollLocalPad(const int local_pad, sf::Packet& packet)
 
 bool NetPlayClient::AddLocalWiimoteToBuffer(const int local_wiimote,
                                             const WiimoteEmu::SerializedWiimoteState& state,
-                                            sf::Packet& packet)
+                                            NetPacket& packet)
 {
   const int ingame_pad = LocalWiimoteToInGameWiimote(local_wiimote);
   bool data_added = false;
@@ -2268,14 +2263,14 @@ void NetPlayClient::SendPadHostPoll(const PadIndex pad_num)
   if (m_local_player->pid != m_current_golfer)
     return;
 
-  sf::Packet packet;
+  NetPacket packet;
   packet << MessageID::PadHostData;
 
   if (pad_num < 0)
   {
-    for (size_t i = 0; i < m_pad_map.size(); i++)
+    for (size_t i = 0; i < m_net_settings.pad_map.size(); i++)
     {
-      if (m_pad_map[i] <= 0)
+      if (m_net_settings.pad_map[i] <= 0)
         continue;
 
       while (!m_first_pad_status_received[i])
@@ -2287,9 +2282,9 @@ void NetPlayClient::SendPadHostPoll(const PadIndex pad_num)
       }
     }
 
-    for (size_t i = 0; i < m_pad_map.size(); i++)
+    for (size_t i = 0; i < m_net_settings.pad_map.size(); i++)
     {
-      if (m_pad_map[i] == 0 || m_pad_buffer[i].Size() > 0)
+      if (m_net_settings.pad_map[i] == 0 || m_pad_buffer[i].Size() > 0)
         continue;
 
       const GCPadStatus& pad_status = m_last_pad_status[i];
@@ -2297,7 +2292,7 @@ void NetPlayClient::SendPadHostPoll(const PadIndex pad_num)
       AddPadStateToPacket(static_cast<int>(i), pad_status, packet);
     }
   }
-  else if (m_pad_map[pad_num] != 0)
+  else if (m_net_settings.pad_map[pad_num] != 0)
   {
     while (!m_first_pad_status_received[pad_num])
     {
@@ -2366,7 +2361,7 @@ void NetPlayClient::RequestStopGame()
 
 void NetPlayClient::SendPowerButtonEvent()
 {
-  sf::Packet packet;
+  NetPacket packet;
   packet << MessageID::PowerButton;
   SendAsync(std::move(packet));
 }
@@ -2376,7 +2371,7 @@ void NetPlayClient::RequestGolfControl(const PlayerId pid)
   if (!m_host_input_authority || !m_net_settings.golf_mode)
     return;
 
-  sf::Packet packet;
+  NetPacket packet;
   packet << MessageID::GolfRequest;
   packet << pid;
   SendAsync(std::move(packet));
@@ -2404,18 +2399,18 @@ bool NetPlayClient::LocalPlayerHasControllerMapped() const
 
 bool NetPlayClient::IsFirstInGamePad(int ingame_pad) const
 {
-  return std::none_of(m_pad_map.begin(), m_pad_map.begin() + ingame_pad,
+  return std::none_of(m_net_settings.pad_map.begin(), m_net_settings.pad_map.begin() + ingame_pad,
                       [](auto mapping) { return mapping > 0; });
 }
 
 int NetPlayClient::NumLocalPads() const
 {
-  return std::ranges::count(m_pad_map, m_local_player->pid);
+  return std::ranges::count(m_net_settings.pad_map, m_local_player->pid);
 }
 
 int NetPlayClient::NumLocalWiimotes() const
 {
-  return std::ranges::count(m_wiimote_map, m_local_player->pid);
+  return std::ranges::count(m_net_settings.wiimote_map, m_local_player->pid);
 }
 
 static int InGameToLocal(int ingame_pad, const PadMappingArray& pad_map, PlayerId local_player_pid)
@@ -2457,30 +2452,30 @@ static int LocalToInGame(int local_pad, const PadMappingArray& pad_map, PlayerId
 
 int NetPlayClient::InGamePadToLocalPad(int ingame_pad) const
 {
-  return InGameToLocal(ingame_pad, m_pad_map, m_local_player->pid);
+  return InGameToLocal(ingame_pad, m_net_settings.pad_map, m_local_player->pid);
 }
 
 int NetPlayClient::LocalPadToInGamePad(int local_pad) const
 {
-  return LocalToInGame(local_pad, m_pad_map, m_local_player->pid);
+  return LocalToInGame(local_pad, m_net_settings.pad_map, m_local_player->pid);
 }
 
 int NetPlayClient::InGameWiimoteToLocalWiimote(int ingame_wiimote) const
 {
-  return InGameToLocal(ingame_wiimote, m_wiimote_map, m_local_player->pid);
+  return InGameToLocal(ingame_wiimote, m_net_settings.wiimote_map, m_local_player->pid);
 }
 
 int NetPlayClient::LocalWiimoteToInGameWiimote(int local_wiimote) const
 {
-  return LocalToInGame(local_wiimote, m_wiimote_map, m_local_player->pid);
+  return LocalToInGame(local_wiimote, m_net_settings.wiimote_map, m_local_player->pid);
 }
 
 bool NetPlayClient::PlayerHasControllerMapped(const PlayerId pid) const
 {
   const auto mapping_matches_player_id = [pid](const PlayerId& mapping) { return mapping == pid; };
 
-  return std::ranges::any_of(m_pad_map, mapping_matches_player_id) ||
-         std::ranges::any_of(m_wiimote_map, mapping_matches_player_id);
+  return std::ranges::any_of(m_net_settings.pad_map, mapping_matches_player_id) ||
+         std::ranges::any_of(m_net_settings.wiimote_map, mapping_matches_player_id);
 }
 
 bool NetPlayClient::IsLocalPlayer(const PlayerId pid) const
@@ -2495,14 +2490,14 @@ const PlayerId& NetPlayClient::GetLocalPlayerId() const
 
 void NetPlayClient::SendGameStatus()
 {
-  sf::Packet packet;
+  NetPacket packet;
   packet << MessageID::GameStatus;
 
-  SyncIdentifierComparison result;
+  SyncIdentifierComparison result{};
   m_dialog->FindGameFile(m_selected_game, &result);
   for (size_t i = 0; i < 4; ++i)
   {
-    if (m_gba_config[i].enabled && m_gba_config[i].has_rom &&
+    if (m_net_settings.gba_config[i].enabled && m_net_settings.gba_config[i].has_rom &&
         m_net_settings.gba_rom_paths[i].empty())
     {
       result = SyncIdentifierComparison::DifferentGame;
@@ -2521,7 +2516,7 @@ void NetPlayClient::SendTimeBase()
   {
     const u64 timebase = Core::System::GetInstance().GetSystemTimers().GetFakeTimeBase();
 
-    sf::Packet packet;
+    NetPacket packet;
     packet << MessageID::TimeBase;
     packet << timebase;
     packet << netplay_client->m_timebase_frame;
@@ -2587,7 +2582,7 @@ void NetPlayClient::ComputeGameDigest(const SyncIdentifier& sync_identifier)
 
   if (file.empty() || !File::Exists(file))
   {
-    sf::Packet packet;
+    NetPacket packet;
     packet << MessageID::GameDigestError;
     packet << "file not found";
     Send(packet);
@@ -2598,7 +2593,7 @@ void NetPlayClient::ComputeGameDigest(const SyncIdentifier& sync_identifier)
     m_game_digest_thread.join();
   m_game_digest_thread = std::thread([this, file] {
     std::string sum = SHA1Sum(file, [&](int progress) {
-      sf::Packet packet;
+      NetPacket packet;
       packet << MessageID::GameDigestProgress;
       packet << progress;
       SendAsync(std::move(packet));
@@ -2606,7 +2601,7 @@ void NetPlayClient::ComputeGameDigest(const SyncIdentifier& sync_identifier)
       return m_should_compute_game_digest;
     });
 
-    sf::Packet packet;
+    NetPacket packet;
     packet << MessageID::GameDigestResult;
     packet << sum;
     SendAsync(std::move(packet));
@@ -2615,17 +2610,17 @@ void NetPlayClient::ComputeGameDigest(const SyncIdentifier& sync_identifier)
 
 const PadMappingArray& NetPlayClient::GetPadMapping() const
 {
-  return m_pad_map;
+  return m_net_settings.pad_map;
 }
 
 const GBAConfigArray& NetPlayClient::GetGBAConfig() const
 {
-  return m_gba_config;
+  return m_net_settings.gba_config;
 }
 
 const PadMappingArray& NetPlayClient::GetWiimoteMapping() const
 {
-  return m_wiimote_map;
+  return m_net_settings.wiimote_map;
 }
 
 void NetPlayClient::AdjustPadBufferSize(const unsigned int size)

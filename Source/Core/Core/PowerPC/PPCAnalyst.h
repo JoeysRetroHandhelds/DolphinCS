@@ -26,6 +26,18 @@ class CPUThreadGuard;
 
 namespace PPCAnalyst
 {
+enum class BranchAction : u8
+{
+  Normal,
+  // The analyzer followed the branch, and thus the next instruction corresponds to its target. This
+  // can only be done if the branch is unconditional.
+  Follow,
+  // The branch represents a loop with idempotent properties: if the condition is true, then the
+  // emulation should skip directly to timing handling, as interrupts are the only thing that can
+  // change the loop's effects.
+  IdleLoop,
+};
+
 struct CodeOp  // 16B
 {
   UGeckoInstruction inst;
@@ -38,8 +50,7 @@ struct CodeOp  // 16B
   s8 fregOut = 0;
   BitSet8 crIn;
   BitSet8 crOut;
-  bool branchUsesCtr = false;
-  bool branchIsIdleLoop = false;
+  BranchAction branchAction = {};
   BitSet8 wantsCR;
   bool wantsFPRF = false;
   bool wantsCA = false;
@@ -51,11 +62,14 @@ struct CodeOp  // 16B
   bool canCauseException = false;
   bool skipLRStack = false;
   bool skip = false;  // followed BL-s for example
-  BitSet8 crInUse;
+  BitSet8 crWillBeRead;
+  BitSet8 crWillBeWritten;
   BitSet8 crDiscardable;
   // which registers are still needed after this instruction in this block
-  BitSet32 fprInUse;
-  BitSet32 gprInUse;
+  BitSet32 gprWillBeRead;
+  BitSet32 gprWillBeWritten;
+  BitSet32 fprWillBeRead;
+  BitSet32 fprWillBeWritten;
   // which registers have values which are known to be unused after this instruction
   BitSet32 gprDiscardable;
   BitSet32 fprDiscardable;

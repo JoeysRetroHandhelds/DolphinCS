@@ -90,6 +90,13 @@ Settings::Settings()
       QueueOnObject(this, [this] { emit DevicesChanged(); });
     }
   });
+
+  connect(this, &Settings::HardcoreModeChanged, this, [this](bool hardcore) {
+    if (hardcore)
+      emit DebugModeToggled(false);
+    else if (Config::IsDebuggingEnabled())
+      emit DebugModeToggled(true);
+  });
 }
 
 Settings::~Settings()
@@ -699,22 +706,6 @@ bool Settings::GetCheatsEnabled() const
   return Config::Get(Config::MAIN_ENABLE_CHEATS);
 }
 
-void Settings::SetDebugModeEnabled(bool enabled)
-{
-  if (AchievementManager::GetInstance().IsHardcoreModeActive())
-    enabled = false;
-  if (IsDebugModeEnabled() != enabled)
-  {
-    Config::SetBaseOrCurrent(Config::MAIN_ENABLE_DEBUGGING, enabled);
-    emit DebugModeToggled(enabled);
-  }
-}
-
-bool Settings::IsDebugModeEnabled() const
-{
-  return Config::Get(Config::MAIN_ENABLE_DEBUGGING);
-}
-
 void Settings::SetRegistersVisible(bool enabled)
 {
   if (IsRegistersVisible() != enabled)
@@ -847,7 +838,7 @@ bool Settings::IsAssemblerVisible() const
 
 void Settings::RefreshWidgetVisibility()
 {
-  emit DebugModeToggled(IsDebugModeEnabled());
+  emit DebugModeToggled(Config::IsDebuggingEnabled());
   emit LogVisibilityChanged(IsLogVisible());
   emit LogConfigVisibilityChanged(IsLogConfigVisible());
   emit GameCountVisibilityChanged(IsGameCountVisible());
@@ -871,6 +862,20 @@ QFont Settings::GetDebugFont() const
   return GetQSettings().value(QStringLiteral("debugger/font"), default_font).value<QFont>();
 }
 
+void Settings::SetShowDemangledNames(bool enabled)
+{
+  if (IsShowDemangledNames() == enabled)
+    return;
+  QSettings().setValue(QStringLiteral("debugger/showdemanglednames"), enabled);
+
+  emit ShowDemangledNamesChanged(enabled);
+}
+
+bool Settings::IsShowDemangledNames() const
+{
+  return QSettings().value(QStringLiteral("debugger/showdemanglednames")).toBool();
+}
+
 void Settings::SetAutoUpdateTrack(const QString& mode)
 {
   if (mode == GetAutoUpdateTrack())
@@ -884,21 +889,6 @@ void Settings::SetAutoUpdateTrack(const QString& mode)
 QString Settings::GetAutoUpdateTrack() const
 {
   return QString::fromStdString(Config::Get(Config::MAIN_AUTOUPDATE_UPDATE_TRACK));
-}
-
-void Settings::SetFallbackRegion(const DiscIO::Region& region)
-{
-  if (region == GetFallbackRegion())
-    return;
-
-  Config::SetBase(Config::MAIN_FALLBACK_REGION, region);
-
-  emit FallbackRegionChanged(region);
-}
-
-DiscIO::Region Settings::GetFallbackRegion() const
-{
-  return Config::Get(Config::MAIN_FALLBACK_REGION);
 }
 
 void Settings::SetAnalyticsEnabled(bool enabled)

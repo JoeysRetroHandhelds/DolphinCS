@@ -9,16 +9,16 @@
 #include <lzo/lzo1x.h>
 
 #include "Common/FileUtil.h"
+#include "Common/HttpRequest.h"
 #include "Common/IOFile.h"
 #include "Common/MsgHandler.h"
-#include "Common/SFMLHelper.h"
 
 namespace NetPlay
 {
 constexpr u32 LZO_IN_LEN = 1024 * 64;
 constexpr u32 LZO_OUT_LEN = LZO_IN_LEN + (LZO_IN_LEN / 16) + 64 + 3;
 
-bool CompressFileIntoPacket(const std::string& file_path, sf::Packet& packet)
+bool CompressFileIntoPacket(const std::string& file_path, NetPacket& packet)
 {
   File::IOFile file(file_path, "rb");
   if (!file)
@@ -87,7 +87,7 @@ bool CompressFileIntoPacket(const std::string& file_path, sf::Packet& packet)
   return true;
 }
 
-static bool CompressFolderIntoPacketInternal(const File::FSTEntry& folder, sf::Packet& packet)
+static bool CompressFolderIntoPacketInternal(const File::FSTEntry& folder, NetPacket& packet)
 {
   const u64 size = folder.children.size();
   packet << size;
@@ -104,7 +104,7 @@ static bool CompressFolderIntoPacketInternal(const File::FSTEntry& folder, sf::P
   return true;
 }
 
-bool CompressFolderIntoPacket(const std::string& folder_path, sf::Packet& packet)
+bool CompressFolderIntoPacket(const std::string& folder_path, NetPacket& packet)
 {
   if (!File::IsDirectory(folder_path))
   {
@@ -116,7 +116,7 @@ bool CompressFolderIntoPacket(const std::string& folder_path, sf::Packet& packet
   return CompressFolderIntoPacketInternal(File::ScanDirectoryTree(folder_path, true), packet);
 }
 
-bool CompressBufferIntoPacket(std::span<const u8> in_buffer, sf::Packet& packet)
+bool CompressBufferIntoPacket(std::span<const u8> in_buffer, NetPacket& packet)
 {
   const u64 size = in_buffer.size();
   packet << size;
@@ -171,9 +171,10 @@ bool CompressBufferIntoPacket(std::span<const u8> in_buffer, sf::Packet& packet)
   return true;
 }
 
-bool DecompressPacketIntoFile(sf::Packet& packet, const std::string& file_path)
+bool DecompressPacketIntoFile(NetPacket& packet, const std::string& file_path)
 {
-  u64 file_size = Common::PacketReadU64(packet);
+  u64 file_size{};
+  packet >> file_size;
 
   if (file_size == 0)
     return true;
@@ -187,11 +188,12 @@ bool DecompressPacketIntoFile(sf::Packet& packet, const std::string& file_path)
 
   std::vector<u8> in_buffer(LZO_OUT_LEN);
   std::vector<u8> out_buffer(LZO_IN_LEN);
+  u64 bytes_written = 0;
 
   while (true)
   {
-    u32 cur_len = 0;       // number of bytes to read
-    lzo_uint new_len = 0;  // number of bytes to write
+    u32 cur_len = 0;                       // number of bytes to read
+    lzo_uint new_len = out_buffer.size();  // output buffer capacity
 
     packet >> cur_len;
     if (!cur_len)
@@ -208,10 +210,16 @@ bool DecompressPacketIntoFile(sf::Packet& packet, const std::string& file_path)
       packet >> in_buffer[j];
     }
 
-    if (lzo1x_decompress(in_buffer.data(), cur_len, out_buffer.data(), &new_len, nullptr) !=
+    if (lzo1x_decompress_safe(in_buffer.data(), cur_len, out_buffer.data(), &new_len, nullptr) !=
         LZO_E_OK)
     {
       PanicAlertFmtT("Internal LZO Error - decompression failed");
+      return false;
+    }
+
+    if (new_len > file_size - bytes_written)
+    {
+      PanicAlertFmtT("LZO error - output is too large");
       return false;
     }
 
@@ -220,21 +228,23 @@ bool DecompressPacketIntoFile(sf::Packet& packet, const std::string& file_path)
       PanicAlertFmtT("Error writing file: {0}", file_path);
       return false;
     }
+
+    bytes_written += new_len;
   }
 
-  return true;
+  return bytes_written == file_size;
 }
 
-static bool DecompressPacketIntoFolderInternal(sf::Packet& packet, const std::string& folder_path)
+static bool DecompressPacketIntoFolderInternal(NetPacket& packet, const std::string& folder_path)
 {
   if (!File::CreateFullPath(folder_path + "/"))
     return false;
 
-  u64 size;
+  u64 size{};
   packet >> size;
   for (size_t i = 0; i < size; ++i)
   {
-    std::string name;
+    std::string name{};
     packet >> name;
 
     if (name.contains('/'))
@@ -246,7 +256,7 @@ static bool DecompressPacketIntoFolderInternal(sf::Packet& packet, const std::st
     if (std::ranges::all_of(name, [](char c) { return c == '.'; }))
       return false;
 
-    bool is_folder;
+    bool is_folder{};
     packet >> is_folder;
     std::string path = fmt::format("{}/{}", folder_path, name);
     const bool success = is_folder ? DecompressPacketIntoFolderInternal(packet, path) :
@@ -257,31 +267,33 @@ static bool DecompressPacketIntoFolderInternal(sf::Packet& packet, const std::st
   return true;
 }
 
-bool DecompressPacketIntoFolder(sf::Packet& packet, const std::string& folder_path)
+bool DecompressPacketIntoFolder(NetPacket& packet, const std::string& folder_path)
 {
-  bool folder_existed;
+  bool folder_existed{};
   packet >> folder_existed;
   if (!folder_existed)
     return true;
   return DecompressPacketIntoFolderInternal(packet, folder_path);
 }
 
-std::optional<std::vector<u8>> DecompressPacketIntoBuffer(sf::Packet& packet)
+std::optional<std::vector<u8>> DecompressPacketIntoBuffer(NetPacket& packet)
 {
-  u64 size = Common::PacketReadU64(packet);
+  u64 size{};
+  packet >> size;
 
-  std::vector<u8> out_buffer(size);
+  std::vector<u8> out_buffer;
 
   if (size == 0)
     return out_buffer;
 
   std::vector<u8> in_buffer(LZO_OUT_LEN);
+  std::vector<u8> decompressed_buffer(LZO_IN_LEN);
 
-  lzo_uint i = 0;
+  u64 decompressed_size = 0;
   while (true)
   {
-    u32 cur_len = 0;       // number of bytes to read
-    lzo_uint new_len = 0;  // number of bytes to write
+    u32 cur_len = 0;                                // number of bytes to read
+    lzo_uint new_len = decompressed_buffer.size();  // output buffer capacity
 
     packet >> cur_len;
     if (!cur_len)
@@ -298,15 +310,44 @@ std::optional<std::vector<u8>> DecompressPacketIntoBuffer(sf::Packet& packet)
       packet >> in_buffer[j];
     }
 
-    if (lzo1x_decompress(in_buffer.data(), cur_len, &out_buffer[i], &new_len, nullptr) != LZO_E_OK)
+    if (lzo1x_decompress_safe(in_buffer.data(), cur_len, decompressed_buffer.data(), &new_len,
+                              nullptr) != LZO_E_OK)
     {
       PanicAlertFmtT("Internal LZO Error - decompression failed");
       return {};
     }
 
-    i += new_len;
+    if (new_len > size - decompressed_size || new_len > out_buffer.max_size() - out_buffer.size())
+    {
+      PanicAlertFmtT("LZO error - output is too large");
+      return {};
+    }
+
+    out_buffer.insert(out_buffer.end(), decompressed_buffer.begin(),
+                      decompressed_buffer.begin() + new_len);
+    decompressed_size += new_len;
+  }
+
+  if (decompressed_size != size)
+  {
+    PanicAlertFmtT("LZO error - output size mismatch");
+    return {};
   }
 
   return out_buffer;
 }
+
+std::string GetExternalIPAddress()
+{
+  Common::HttpRequest request;
+  // ENet does not support IPv6, so IPv4 has to be used
+  request.UseIPv4();
+  Common::HttpRequest::Response response =
+      request.Get("https://ip.dolphin-emu.org/", {{"X-Is-Dolphin", "1"}});
+
+  if (response.has_value())
+    return std::string(response->begin(), response->end());
+  return "";
+}
+
 }  // namespace NetPlay

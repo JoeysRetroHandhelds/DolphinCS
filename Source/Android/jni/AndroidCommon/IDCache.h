@@ -12,6 +12,7 @@ JNIEnv* GetEnvForThread();
 jclass GetStringClass();
 
 jclass GetNativeLibraryClass();
+jmethodID GetGetEmulationActivity();
 jmethodID GetDisplayToastMsg();
 jmethodID GetDisplayAlertMsg();
 jmethodID GetUpdateTouchPointer();
@@ -27,6 +28,32 @@ jmethodID GetGameFileConstructor();
 
 jclass GetGameFileCacheClass();
 jfieldID GetGameFileCachePointer();
+
+jclass GetNetplaySessionClass();
+jfieldID GetNetPlayUICallbacksPointer();
+jfieldID GetNetPlayClientPointer();
+jfieldID GetNetPlayServerPointer();
+jmethodID GetNetplayOnBootGame();
+jmethodID GetNetplayOnStopGame();
+jmethodID GetNetplayOnConnectionLost();
+jmethodID GetNetplayOnConnectionError();
+jmethodID GetNetplayOnGameChanged();
+jmethodID GetNetplayOnHostInputAuthorityChanged();
+jmethodID GetNetplayOnPadBufferChanged();
+jmethodID GetNetplayOnChatMessageReceived();
+jmethodID GetNetplayUpdate();
+jmethodID GetNetplayOnShowChunkedProgressDialog();
+jmethodID GetNetplayOnSetChunkedProgress();
+jmethodID GetNetplayOnHideChunkedProgressDialog();
+jmethodID GetNetplayOnDesync();
+jmethodID GetNetplayOnShowGameDigestDialog();
+jmethodID GetNetplayOnSetGameDigestProgress();
+jmethodID GetNetplayOnSetGameDigestResult();
+jmethodID GetNetplayOnAbortGameDigest();
+jmethodID GetNetplayOnTraversalStateChanged();
+
+jclass GetNetplayPlayerClass();
+jmethodID GetNetplayPlayerConstructor();
 
 jclass GetPairClass();
 jmethodID GetPairConstructor();
@@ -123,5 +150,12 @@ jmethodID GetRunnableRun();
 jclass GetAudioUtilsClass();
 jmethodID GetAudioUtilsGetSampleRate();
 jmethodID GetAudioUtilsGetFramesPerBuffer();
+
+jclass GetTitleDatabaseClass();
+jfieldID GetTitleDatabasePointer();
+jmethodID GetTitleDatabaseConstructor();
+
+jclass GetEmulationActivityClass();
+jmethodID GetEmulationActivityOpenMenu();
 
 }  // namespace IDCache

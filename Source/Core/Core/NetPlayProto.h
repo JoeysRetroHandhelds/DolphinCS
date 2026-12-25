@@ -4,10 +4,14 @@
 #pragma once
 
 #include <array>
+#include <concepts>
 #include <string>
 
+#include "Common/BitUtils.h"
 #include "Common/CommonTypes.h"
 #include "Common/EnumMap.h"
+#include "Common/Swap.h"
+#include "Common/TypeUtils.h"
 #include "Core/Config/SYSCONFSettings.h"
 #include "Core/HW/EXI/EXI.h"
 #include "Core/HW/EXI/EXI_Device.h"
@@ -29,6 +33,20 @@ enum class CPUCore;
 
 namespace NetPlay
 {
+struct GBAConfig
+{
+  bool enabled = false;
+  bool has_rom = false;
+  std::string title;
+  std::array<u8, 20> hash{};
+};
+
+using PlayerId = u8;
+using FrameNum = u32;
+using PadIndex = s8;
+using PadMappingArray = std::array<PlayerId, 4>;
+using GBAConfigArray = std::array<GBAConfig, 4>;
+
 struct NetSettings
 {
   bool cpu_thread = false;
@@ -111,8 +129,14 @@ struct NetSettings
 
   Sram sram;
 
+  // These are sent separately from the other settings
+  PadMappingArray pad_map{};
+  GBAConfigArray gba_config{};
+  PadMappingArray wiimote_map{};
+
   // These aren't sent over the network directly
   bool is_hosting = false;
+  PlayerId local_player_id;
   std::array<std::string, 4> gba_rom_paths{};
 };
 
@@ -224,6 +248,7 @@ enum class SyncCodeID : u8
 };
 
 constexpr u32 MAX_NAME_LENGTH = 30;
+constexpr u32 MAX_TARGET_PAD_BUFFER_SIZE = 99;
 constexpr size_t CHUNKED_DATA_UNIT_SIZE = 16384;
 constexpr u32 MAX_ENET_MTU = 1392;  // see https://github.com/lsalzman/enet/issues/132
 
@@ -233,19 +258,6 @@ enum : u8
   CHUNKED_DATA_CHANNEL,
   CHANNEL_COUNT
 };
-
-using PlayerId = u8;
-using FrameNum = u32;
-using PadIndex = s8;
-using PadMappingArray = std::array<PlayerId, 4>;
-struct GBAConfig
-{
-  bool enabled = false;
-  bool has_rom = false;
-  std::string title;
-  std::array<u8, 20> hash{};
-};
-using GBAConfigArray = std::array<GBAConfig, 4>;
 
 struct PadDetails
 {
@@ -264,4 +276,128 @@ void SendPowerButtonEvent();
 std::string GetGBASavePath(int pad_num);
 PadDetails GetPadDetails(int pad_num);
 int NumLocalWiimotes();
+
+class NetPacket
+{
+public:
+  // Write string.
+  NetPacket& operator<<(std::string_view str)
+  {
+    *this << u32(str.size());
+    return append(Common::AsU8Span(str));
+  }
+
+  // Read string.
+  NetPacket& operator>>(std::string& str)
+  {
+    u32 length{};
+    if (*this >> length)
+    {
+      if (length > RemainingBytes())
+      {
+        m_good = false;
+      }
+      else
+      {
+        str.resize(length);
+        read(Common::AsWritableU8Span(str));
+      }
+    }
+    return *this;
+  }
+
+  // Write enum.
+  NetPacket& operator<<(Common::Enum auto value)
+  {
+    return *this << Common::BigEndianValue{std::to_underlying(value)};
+  }
+
+  // Read enum.
+  template <Common::Enum T>
+  NetPacket& operator>>(T& value)
+  {
+    Common::BigEndianValue<std::underlying_type_t<T>> big_endian_value{};
+    if (*this >> big_endian_value)
+      value = T(std::underlying_type_t<T>(big_endian_value));
+    return *this;
+  }
+
+  // Write bool (avoiding implicit conversions).
+  NetPacket& operator<<(std::same_as<bool> auto value) { return append(std::array<u8, 1>{value}); }
+
+  // Read bool.
+  NetPacket& operator>>(bool& value)
+  {
+    std::array<u8, 1> data{};
+    if (read(data))
+      value = data.front() != 0;
+    return *this;
+  }
+
+  // Write arithmetic.
+  template <typename T>
+  NetPacket& operator<<(const T& value)
+      requires(std::is_arithmetic_v<T> && !std::is_same_v<T, bool>)
+  {
+    return *this << Common::BigEndianValue<T>{value};
+  }
+
+  // Read arithmetic.
+  template <typename T>
+  NetPacket& operator>>(T& value) requires(std::is_arithmetic_v<T> && !std::is_same_v<T, bool>)
+  {
+    Common::BigEndianValue<T> big_endian_value{};
+    if (*this >> big_endian_value)
+      value = T(big_endian_value);
+    return *this;
+  }
+
+  // Write BigEndianValue.
+  template <typename T>
+  NetPacket& operator<<(Common::BigEndianValue<T> value)
+  {
+    return append(Common::AsU8Span(value));
+  }
+
+  // Read BigEndianValue.
+  template <typename T>
+  NetPacket& operator>>(Common::BigEndianValue<T>& value)
+  {
+    return read(Common::AsWritableU8Span(value));
+  }
+
+  NetPacket& append(std::span<const u8> bytes)
+  {
+    m_data.insert(m_data.end(), bytes.begin(), bytes.end());
+    return *this;
+  }
+
+  NetPacket& read(std::span<u8> bytes)
+  {
+    if (bytes.size() > RemainingBytes())
+    {
+      m_good = false;
+      return *this;
+    }
+
+    std::copy_n(data() + m_read_pos, bytes.size(), bytes.data());
+    m_read_pos += bytes.size();
+    return *this;
+  }
+
+  explicit operator bool() const { return m_good; }
+
+  const u8* data() const { return m_data.data(); }
+  std::size_t size() const { return m_data.size(); }
+  const u8* begin() const { return m_data.data(); }
+  const u8* end() const { return m_data.data() + m_data.size(); }
+
+private:
+  std::size_t RemainingBytes() const { return m_good ? (size() - m_read_pos) : 0; }
+
+  bool m_good{true};
+  std::size_t m_read_pos{};
+  std::vector<u8> m_data;
+};
+
 }  // namespace NetPlay

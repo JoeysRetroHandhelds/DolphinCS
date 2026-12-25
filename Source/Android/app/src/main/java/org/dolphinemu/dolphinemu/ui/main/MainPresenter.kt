@@ -21,6 +21,7 @@ import org.dolphinemu.dolphinemu.features.settings.ui.MenuTag
 import org.dolphinemu.dolphinemu.features.sysupdate.ui.SystemMenuNotInstalledDialogFragment
 import org.dolphinemu.dolphinemu.features.sysupdate.ui.SystemUpdateProgressBarDialogFragment
 import org.dolphinemu.dolphinemu.features.sysupdate.ui.SystemUpdateViewModel
+import org.dolphinemu.dolphinemu.features.netplay.ui.NetplaySetupActivity
 import org.dolphinemu.dolphinemu.fragments.AboutDialogFragment
 import org.dolphinemu.dolphinemu.model.GameFileCache
 import org.dolphinemu.dolphinemu.services.GameFileCacheManager
@@ -188,6 +189,11 @@ class MainPresenter(private val mainView: MainView, private val activity: Fragme
             true
         }
 
+        R.id.menu_netplay -> {
+            NetplaySetupActivity.launch(activity)
+            true
+        }
+
         R.id.menu_about -> {
             showAboutDialog()
             false
@@ -315,7 +321,7 @@ class MainPresenter(private val mainView: MainView, private val activity: Fragme
     private fun launchOnlineUpdate() {
         if (WiiUtils.isSystemMenuInstalled()) {
             val viewModel = ViewModelProvider(activity)[SystemUpdateViewModel::class.java]
-            viewModel.region = -1
+            viewModel.prepareOnlineUpdate(-1)
             launchUpdateProgressBarFragment(activity)
         } else {
             SystemMenuNotInstalledDialogFragment().show(
@@ -351,7 +357,7 @@ class MainPresenter(private val mainView: MainView, private val activity: Fragme
         @JvmStatic
         fun launchDiscUpdate(path: String, activity: FragmentActivity) {
             val viewModel = ViewModelProvider(activity)[SystemUpdateViewModel::class.java]
-            viewModel.discPath = path
+            viewModel.prepareDiscUpdate(path)
             launchUpdateProgressBarFragment(activity)
         }
 
