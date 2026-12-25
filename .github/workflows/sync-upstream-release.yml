@@ -197,7 +197,16 @@ jobs:
 
       - name: Install NDK
         if: steps.merge.outputs.conflict == 'false'
-        run: sdkmanager "ndk;29.0.14206865"
+        # Read the version from the merged Gradle config so it always matches upstream.
+        run: |
+          ndk=$(sed -n 's/^[[:space:]]*ndkVersion = "\([^"]*\)".*/\1/p' Source/Android/app/build.gradle.kts)
+          if [ -z "$ndk" ]; then
+            echo "Could not find ndkVersion in Source/Android/app/build.gradle.kts"
+            exit 1
+          fi
+          echo "Installing NDK $ndk"
+          sdkmanager "ndk;$ndk"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
 
       - name: Cache CMake build output
         if: steps.merge.outputs.conflict == 'false'
@@ -221,7 +230,6 @@ jobs:
             -Pkeyalias="${{ secrets.RELEASE_KEY_ALIAS }}" \
             -Pkeypass="${{ secrets.RELEASE_KEY_PASSWORD }}"
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/29.0.14206865
 
       - name: Remove decoded keystore
         if: always()
