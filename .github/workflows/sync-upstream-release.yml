@@ -229,7 +229,6 @@ jobs:
             -Pstorepass="${{ secrets.RELEASE_KEYSTORE_PASSWORD }}" \
             -Pkeyalias="${{ secrets.RELEASE_KEY_ALIAS }}" \
             -Pkeypass="${{ secrets.RELEASE_KEY_PASSWORD }}"
-        env:
 
       - name: Remove decoded keystore
         if: always()
